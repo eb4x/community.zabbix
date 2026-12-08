@@ -1,0 +1,73 @@
+---
+# Lays out certificates from generate-vagrant-certs.sh the way certbot
+# does, as if issued by an ACME CA.
+#
+# Zabbix TLS between server, proxy and agent needs the TLS Client
+# Authentication EKU (clientAuth) on the side that connects. Let's
+# Encrypt no longer issues it: the default profile dropped it on
+# 2026-02-11 and the tlsclient profile was retired on 2026-07-08.
+# https://letsencrypt.org/2025/05/14/ending-tls-client-authentication
+# Real deployments need certbot with another ACME CA that still does.
+- name: Fake certbot deployment
+  hosts: all
+  become: true
+
+  vars:
+    certbot_config_dir: /etc/letsencrypt
+
+  tasks:
+    - name: create dirs
+      file:
+        state: directory
+        path: "{{ item.path }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - path: "{{ certbot_config_dir }}"
+          mode: "0755"
+        - path: "{{ certbot_config_dir }}/archive"
+          mode: "0700"
+        - path: "{{ certbot_config_dir }}/archive/{{ ansible_facts.fqdn }}"
+          mode: "0755"
+        - path: "{{ certbot_config_dir }}/live"
+          mode: "0700"
+        - path: "{{ certbot_config_dir }}/live/{{ ansible_facts.fqdn }}"
+          mode: "0755"
+
+    - name: dump certificates
+      copy:
+        content: "{{ item.content }}"
+        dest: "{{ certbot_config_dir }}/archive/{{ ansible_facts.fqdn }}/{{ item.filename }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - filename: privkey.pem
+          content: |
+            {{ lookup('file', 'pki/certs/' ~ ansible_facts.fqdn ~ '.key') }}
+          mode: "0600"
+        - filename: cert.pem
+          content: |
+            {{ lookup('file', 'pki/certs/' ~ ansible_facts.fqdn ~ '.crt') }}
+          mode: "0644"
+        - filename: chain.pem
+          content: |
+            {{ lookup('file', 'pki/ca/Vagrant_Intermediate_CA.crt') }}
+          mode: "0644"
+        - filename: fullchain.pem
+          content: |
+            {{ lookup('file', 'pki/certs/' ~ ansible_facts.fqdn ~ '.crt') }}
+            {{ lookup('file', 'pki/ca/Vagrant_Intermediate_CA.crt') }}
+          mode: "0644"
+      loop_control:
+        label: "{{ item.filename }}"
+
+    # force replaces regular files left in live/ by earlier provisioning.
+    - name: link live to archive
+      file:
+        state: link
+        src: "../../archive/{{ ansible_facts.fqdn }}/{{ item }}"
+        path: "{{ certbot_config_dir }}/live/{{ ansible_facts.fqdn }}/{{ item }}"
+        force: true
+      loop:
+        - privkey.pem
+        - cert.pem
+        - chain.pem
+        - fullchain.pem

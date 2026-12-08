@@ -1,0 +1,146 @@
+---
+- hosts: all
+  become: true
+  pre_tasks:
+    - name: Enable EPEL
+      package:
+        name: epel-release
+
+  tasks:
+    # The VM has no IPv6 route, and Squid fails dual-stack hosts with
+    # ERR_CONNECT_FAIL 101 instead of falling back to IPv4. Squid probes for
+    # IPv6 at startup, so it needs a restart after this.
+    - name: Disable IPv6
+      ansible.posix.sysctl:
+        name: "{{ item }}"
+        value: "1"
+        sysctl_file: /etc/sysctl.d/90-disable-ipv6.conf
+      loop:
+        - net.ipv6.conf.all.disable_ipv6
+        - net.ipv6.conf.default.disable_ipv6
+      notify: Restart squid
+
+    - name: Install squid
+      package:
+        name:
+          - python3-passlib
+          - squid
+
+    - name: Configure squid
+      lineinfile:
+        path: /etc/squid/squid.conf
+        line: "{{ item.line }}"
+        regexp: "{{ item.regexp | default(omit) }}"
+        backrefs: "{{ item.backrefs | default(false) }}"
+      loop:
+        - line: "#http_access allow localnet"
+          regexp: '^#?\s*http_access allow localnet'
+        - line: "cache_dir ufs /var/spool/squid 10000 16 256 max-size=1073741824"
+          regexp: '^#?\s*cache_dir'
+        - line: store_id_program /usr/lib64/squid/storeid_file_rewrite /etc/squid/storeid.rules
+        # A cached mirror redirect under a shared Store-ID is served for every
+        # mirror, so dnf loops until it runs out of mirrors
+        - line: acl redirect http_status 300-399
+        - line: store_miss deny redirect
+      notify: Restart squid
+
+    # Mirrors serve the same RPMs and checksum-named repodata under different
+    # URLs, so map each file to one cache key. Mutable files like repomd.xml
+    # and download.opensuse.org redirects keep their own URLs. The helper
+    # treats every line as a rule, so the rules file can't hold comments.
+    - name: Copy Store-ID rules
+      copy:
+        src: storeid.rules
+        dest: /etc/squid/storeid.rules
+        mode: "0644"
+      notify: Restart squid
+
+    - blockinfile:
+        path: /etc/squid/squid.conf
+        insertafter: '(?m)# INSERT YOUR OWN RULE\(S\) HERE TO ALLOW ACCESS FROM YOUR CLIENTS\n.*'
+        prepend_newline: true
+        block: |
+          auth_param basic program /usr/lib64/squid/basic_ncsa_auth /etc/squid/passwords
+          auth_param basic realm Proxy Authentication Required
+          auth_param basic credentialsttl 2 hours
+          auth_param basic casesensitive on
+
+          # Define an ACL for authenticated users
+          acl authenticated_users proxy_auth REQUIRED
+
+          # Allow authenticated users to use the proxy
+          http_access allow authenticated_users
+
+          # Deny all other access
+          http_access deny all
+
+          # Claude suggested Cache-Control: no-store overrides
+          refresh_pattern -i \.rpm$ 129600 100% 129600 override-expire ignore-no-cache ignore-no-store
+          refresh_pattern -i \.deb$ 129600 100% 129600 override-expire ignore-no-cache ignore-no-store
+          refresh_pattern -i \.rpm\.gz$ 129600 100% 129600 override-expire ignore-no-cache ignore-no-store
+          refresh_pattern . 0 20% 4320
+      notify: Restart squid
+
+    - name: Add auth account
+      community.general.htpasswd:
+        path: /etc/squid/passwords
+        name: squid_zbx_user
+        password: squid_zbx_pass
+        owner: squid
+        mode: "0640"
+
+    - name: Configure SSL bumping
+      block:
+        - name: Copy Vagrant CA chain for SSL bumping
+          copy:
+            content: "{{ item.content }}"
+            dest: "/etc/squid/{{ item.filename }}"
+            owner: squid
+            mode: "{{ item.mode }}"
+          loop:
+            - filename: bump-ca.key
+              content: |
+                {{ lookup('file', 'pki/ca/Vagrant_Intermediate_CA.key') }}
+              mode: "0600"
+            - filename: bump-ca.crt
+              content: |
+                {{ lookup('file', 'pki/ca/Vagrant_Intermediate_CA.crt') }}
+                {{ lookup('file', 'pki/ca/Vagrant_Root_CA.crt') }}
+              mode: "0644"
+        - name: Initialize Squid TLS session database
+          become_user: squid
+          command:
+            cmd: /usr/lib64/squid/security_file_certgen -c -s /var/spool/squid/ssl_db -M 4MB
+          args:
+            creates: /var/spool/squid/ssl_db
+        - name: Configure SSL bump directives
+          lineinfile:
+            path: /etc/squid/squid.conf
+            line: "{{ item.line }}"
+            regexp: "{{ item.regexp | default(omit) }}"
+          loop:
+            - line: "http_port 3128 ssl-bump cert=/etc/squid/bump-ca.crt key=/etc/squid/bump-ca.key"
+              regexp: '^http_port 3128'
+            # Stare so Squid mimics the server certificate, including the
+            # Authority Key Identifier Python 3.13+ requires
+            - line: acl step1 at_step SslBump1
+            - line: ssl_bump peek step1
+            - line: ssl_bump bump all
+            #- line: ssl_bump stare all
+            - line: sslcrtd_program /usr/lib64/squid/security_file_certgen -s /var/spool/squid/ssl_db -M 4MB
+            - line: sslproxy_cert_error allow all
+          notify: Restart squid
+
+    - meta: flush_handlers
+
+    - name: Verify squid is running
+      service:
+        name: squid
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Restart squid
+      service:
+        name: squid
+        state: restarted

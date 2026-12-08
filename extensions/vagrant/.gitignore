@@ -1,0 +1,5 @@
+# CA, host certificates and keys from generate-vagrant-certs.sh
+/files/pki/
+
+# ansible_facts dumps from ansible-facts-dump.yml
+/*.json

@@ -1,0 +1,3 @@
+^https?://[^/\s]+/(?:\S*/)?(\d+(?:\.\d+)?/(?:BaseOS|AppStream|PowerTools|CRB|extras)/\S*(?:/repodata/[0-9a-f]{64,}-[^/\s]+|\.rpm))(?=\s|$)	http://rocky.squid.internal/$1
+^https?://[^/\s]+/(?:\S*/)?(\d+(?:\.\d+)?/Everything/\S*(?:/repodata/[0-9a-f]{64,}-[^/\s]+|\.rpm))(?=\s|$)	http://epel.squid.internal/$1
+^https?://[^/\s]+/(?:\S*/)?opensuse/((?:distribution|update)/\S*(?:/repodata/[0-9a-f]{64,}-[^/\s]+|\.rpm))(?=\s|$)	http://opensuse.squid.internal/$1
